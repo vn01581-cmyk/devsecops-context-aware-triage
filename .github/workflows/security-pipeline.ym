@@ -1,0 +1,53 @@
+
+name: DevSecOps Security Pipeline
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  security-scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Semgrep
+        run: python3 -m pip install semgrep
+
+      - name: Scan Java code
+        run: |
+          semgrep scan \
+            --config p/java \
+            --json \
+            --output semgrep-results.json \
+            . || true
+
+      - name: Show scan summary
+        run: |
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          path = Path("semgrep-results.json")
+          if not path.exists():
+              raise SystemExit("Semgrep output missing")
+
+          data = json.loads(path.read_text())
+          findings = data.get("results", [])
+
+          print("Semgrep findings:", len(findings))
+          for finding in findings[:10]:
+              print(
+                  finding.get("check_id"),
+                  finding.get("path"),
+                  finding.get("start", {}).get("line")
+              )
+          PY
