@@ -11,43 +11,81 @@ permissions:
 jobs:
   security-scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
 
     steps:
-      - name: Checkout repository
+      - name: Checkout private repository
         uses: actions/checkout@v4
         with:
           persist-credentials: false
 
-      - name: Install Semgrep
-        run: python3 -m pip install semgrep
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
 
-      - name: Scan Java code
+      - name: Install scanner and model dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install semgrep transformers torch accelerate
+
+      - name: Scan Java code with Semgrep
         run: |
           semgrep scan \
             --config p/java \
             --json \
             --output semgrep-results.json \
-            . || true
+            samples/
 
-      - name: Show scan summary
+      - name: Run Qwen context-aware triage
         run: |
-          python3 - <<'PY'
+          python src/triage.py
+
+      - name: Show security gate results
+        if: always()
+        run: |
+          if [ -f triage-results.json ]; then
+            python - <<'PY'
           import json
           from pathlib import Path
 
-          path = Path("semgrep-results.json")
-          if not path.exists():
-              raise SystemExit("Semgrep output missing")
+          result = json.loads(
+              Path("triage-results.json").read_text()
+          )
 
-          data = json.loads(path.read_text())
-          findings = data.get("results", [])
+          print("Scanner-only gate:", result["scanner_gate"])
+          print("LLM-assisted gate:", result["llm_gate"])
+          print("Triaged findings:", len(result["findings"]))
+          PY
+          fi
 
-          print("Semgrep findings:", len(findings))
-          for finding in findings[:10]:
-              print(
-                  finding.get("check_id"),
-                  finding.get("path"),
-                  finding.get("start", {}).get("line")
-              )
+      - name: Save pipeline research artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: devsecops-security-results
+          path: |
+            semgrep-results.json
+            triage-results.json
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Enforce conservative security gate
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          scan = json.loads(
+              Path("semgrep-results.json").read_text()
+          )
+
+          findings = scan.get("results", [])
+
+          if findings:
+              print("SECURITY GATE: FAIL")
+              print("Scanner findings:", len(findings))
+              raise SystemExit(1)
+
+          print("SECURITY GATE: PASS")
           PY
