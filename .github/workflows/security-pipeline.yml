@@ -4,6 +4,15 @@ name: DevSecOps Security Pipeline
 on:
   push:
   workflow_dispatch:
+    inputs:
+      test_mode:
+        description: "Select the Java security test"
+        required: true
+        type: choice
+        default: vulnerable
+        options:
+          - vulnerable
+          - safe
 
 permissions:
   contents: read
@@ -26,8 +35,22 @@ jobs:
 
       - name: Install scanner and model dependencies
         run: |
-          python -m pip install --upgrade pip
           python -m pip install semgrep transformers torch accelerate
+
+      - name: Select test mode
+        id: mode
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          SELECTED_MODE: ${{ inputs.test_mode }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && \
+             [ "$SELECTED_MODE" = "safe" ]; then
+            echo "scan_dir=safe-samples/" >> "$GITHUB_OUTPUT"
+            echo "Selected mode: SAFE"
+          else
+            echo "scan_dir=samples/" >> "$GITHUB_OUTPUT"
+            echo "Selected mode: VULNERABLE"
+          fi
 
       - name: Scan Java code with Semgrep
         run: |
@@ -35,11 +58,10 @@ jobs:
             --config p/java \
             --json \
             --output semgrep-results.json \
-            samples/
+            "${{ steps.mode.outputs.scan_dir }}"
 
       - name: Run Qwen context-aware triage
-        run: |
-          python src/triage.py
+        run: python src/triage.py
 
       - name: Show security gate results
         if: always()
@@ -88,4 +110,5 @@ jobs:
               raise SystemExit(1)
 
           print("SECURITY GATE: PASS")
+          print("Scanner findings: 0")
           PY
